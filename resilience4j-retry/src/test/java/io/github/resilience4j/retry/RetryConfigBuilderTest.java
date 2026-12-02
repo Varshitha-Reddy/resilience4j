@@ -20,6 +20,7 @@ package io.github.resilience4j.retry;
 
 import io.github.resilience4j.core.IntervalBiFunction;
 import io.github.resilience4j.core.IntervalFunction;
+import io.github.resilience4j.core.functions.Either;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -55,7 +56,29 @@ class RetryConfigBuilderTest {
     @Test
     void waitIntervalUnderZeroShouldFail() {
         assertThatThrownBy(() -> RetryConfig.custom().waitDuration(Duration.ofMillis(-1)).build())
-            .isInstanceOf(IllegalArgumentException.class);
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("waitDuration must be greater than or equal to 0");
+    }
+
+    @Test
+    void nullWaitDurationShouldFail() {
+        assertThatThrownBy(() -> RetryConfig.custom().waitDuration(null))
+            .isInstanceOf(NullPointerException.class)
+            .hasMessage("waitDuration must not be null");
+    }
+
+    @Test
+    void waitDurationTooLargeForMillisShouldFail() {
+        assertThatThrownBy(() -> RetryConfig.custom().waitDuration(Duration.ofSeconds(Long.MAX_VALUE)))
+            .isInstanceOf(ArithmeticException.class)
+            .hasMessageContaining("too large to be converted to milliseconds")
+            .hasCauseInstanceOf(ArithmeticException.class);
+    }
+
+    @Test
+    void waitDurationIsConvertedToMillis() {
+        RetryConfig config = RetryConfig.custom().waitDuration(Duration.ofSeconds(2)).build();
+        assertThat(config.getIntervalBiFunction().apply(1, null)).isEqualTo(2000L);
     }
 
     @Test
@@ -273,6 +296,68 @@ class RetryConfigBuilderTest {
         assertThat(retryConfig.getIntervalFunction()).isNull();
         assertThat(retryConfig.getIntervalBiFunction()).isNotNull();
         assertThat(retryConfig.getIntervalBiFunction().apply(1, null)).isEqualTo(105L);
+    }
+
+    @Test
+    void waitDurationAfterIntervalFunctionShouldOverrideWithoutException() {
+        RetryConfig config = RetryConfig.custom()
+            .intervalFunction(IntervalFunction.of(100L))
+            .waitDuration(Duration.ofMillis(250))
+            .build();
+
+        assertThat(config.getIntervalFunction()).isNull();
+        assertThat(config.getIntervalBiFunction().apply(1, null)).isEqualTo(250L);
+    }
+
+    @Test
+    void intervalFunctionAfterWaitDurationShouldOverrideWithoutException() {
+        RetryConfig config = RetryConfig.custom()
+            .waitDuration(Duration.ofMillis(250))
+            .intervalFunction(IntervalFunction.of(100L))
+            .build();
+
+        assertThat(config.getIntervalFunction()).isNotNull();
+        assertThat(config.getIntervalBiFunction().apply(1, null)).isEqualTo(100L);
+    }
+
+    @Test
+    void waitDurationShouldOverrideIntervalFunctionInheritedFromBaseConfig() {
+        RetryConfig baseConfig = RetryConfig.ofDefaults();
+
+        RetryConfig config = RetryConfig.from(baseConfig)
+            .waitDuration(Duration.ofMillis(250))
+            .build();
+
+        assertThat(config.getIntervalFunction()).isNull();
+        assertThat(config.getIntervalBiFunction().apply(1, null)).isEqualTo(250L);
+        assertThat(baseConfig.getIntervalBiFunction().apply(1, null))
+            .isEqualTo(RetryConfig.DEFAULT_WAIT_DURATION);
+    }
+
+    @Test
+    void configuredIntervalBiFunctionShouldReceiveAttemptAndOutcome() {
+        IntervalBiFunction<String> biFunction = (attempt, either) ->
+            either.isLeft() ? 1000L * attempt : 10L * attempt;
+
+        RetryConfig config = RetryConfig.<String>custom()
+            .intervalBiFunction(biFunction)
+            .build();
+
+        IntervalBiFunction<String> resolved = config.getIntervalBiFunction();
+        assertThat(resolved).isSameAs(biFunction);
+        assertThat(resolved.apply(2, Either.left(new RuntimeException()))).isEqualTo(2000L);
+        assertThat(resolved.apply(2, Either.right("retry me"))).isEqualTo(20L);
+    }
+
+    @Test
+    void intervalFunctionAdaptedToBiFunctionShouldIgnoreOutcome() {
+        RetryConfig config = RetryConfig.<String>custom()
+            .intervalFunction(IntervalFunction.ofExponentialBackoff(100L, 2.0))
+            .build();
+
+        IntervalBiFunction<String> resolved = config.getIntervalBiFunction();
+        assertThat(resolved.apply(3, Either.left(new RuntimeException()))).isEqualTo(400L);
+        assertThat(resolved.apply(3, Either.right("result"))).isEqualTo(400L);
     }
 
     private static class ExtendsException extends Exception {

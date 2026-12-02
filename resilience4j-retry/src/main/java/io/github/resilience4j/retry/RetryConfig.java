@@ -27,7 +27,7 @@ import io.github.resilience4j.core.predicate.PredicateCreator;
 import java.io.Serializable;
 import java.time.Duration;
 import java.util.Arrays;
-import java.util.Optional;
+import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -233,13 +233,32 @@ public class RetryConfig implements Serializable {
             return this;
         }
 
+        /**
+         * Configures a fixed wait duration between retry attempts.
+         *
+         * @param waitDuration the wait duration, must be greater than or equal to 0
+         * @return the RetryConfig.Builder
+         * @throws NullPointerException     if {@code waitDuration} is null
+         * @throws ArithmeticException      if {@code waitDuration} is too large to be expressed in
+         *                                  milliseconds as a {@code long}
+         * @throws IllegalArgumentException if {@code waitDuration} is negative
+         */
         public Builder<T> waitDuration(Duration waitDuration) {
-            if (waitDuration.toMillis() >= 0) {
-                this.intervalBiFunction((attempt, either) -> waitDuration.toMillis());
-            } else {
-                throw new IllegalArgumentException(
-                    "waitDuration must be a positive value");
+            Objects.requireNonNull(waitDuration, "waitDuration must not be null");
+            final long waitDurationMillis;
+            try {
+                waitDurationMillis = waitDuration.toMillis();
+            } catch (ArithmeticException e) {
+                ArithmeticException overflow = new ArithmeticException(
+                    "waitDuration " + waitDuration + " is too large to be converted to milliseconds");
+                overflow.initCause(e);
+                throw overflow;
             }
+            if (waitDurationMillis < 0) {
+                throw new IllegalArgumentException(
+                    "waitDuration must be greater than or equal to 0, but was " + waitDuration);
+            }
+            this.intervalBiFunction((attempt, either) -> waitDurationMillis);
             return this;
         }
 
@@ -381,10 +400,6 @@ public class RetryConfig implements Serializable {
         }
 
         public RetryConfig build() {
-            if (intervalFunction != null && intervalBiFunction != null) {
-                throw new IllegalStateException("The intervalFunction was configured twice which could result in an" +
-                    " undesired state. Please use either intervalFunction or intervalBiFunction.");
-            }
             RetryConfig config = new RetryConfig();
             config.maxAttempts = maxAttempts;
             config.failAfterMaxAttempts = failAfterMaxAttempts;
@@ -396,8 +411,7 @@ public class RetryConfig implements Serializable {
             config.ignoreExceptions = ignoreExceptions;
             config.exceptionPredicate = createExceptionPredicate();
             config.intervalFunction = createIntervalFunction();
-            config.intervalBiFunction = Optional.ofNullable(intervalBiFunction)
-                .orElse(IntervalBiFunction.ofIntervalFunction(config.intervalFunction));
+            config.intervalBiFunction = createIntervalBiFunction();
             return config;
         }
 
@@ -407,6 +421,17 @@ public class RetryConfig implements Serializable {
                 return IntervalFunction.ofDefaults();
             }
             return intervalFunction;
+        }
+
+        /**
+         * Returns the configured {@link IntervalBiFunction}, or adapts the interval function
+         * from {@link #createIntervalFunction()} when no bi-function was configured.
+         */
+        private IntervalBiFunction<T> createIntervalBiFunction() {
+            if (intervalBiFunction != null) {
+                return intervalBiFunction;
+            }
+            return IntervalBiFunction.ofIntervalFunction(createIntervalFunction());
         }
 
         private Predicate<Throwable> createExceptionPredicate() {
